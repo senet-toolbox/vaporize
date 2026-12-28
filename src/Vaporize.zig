@@ -1366,7 +1366,7 @@ pub const Parser = struct {
         var last_row: ?*Node = null;
         var column_count: usize = 0;
         var has_header = false;
-        var alignments: [32]TableAlignment = [_]TableAlignment{.default} ** 32; // Max 32 columns
+        var alignments: [32]TableAlignment = @splat(.default); // Max 32 columns
         var row_index: usize = 0;
 
         while (!self.isAtEnd()) {
@@ -1813,8 +1813,8 @@ pub fn MarkDown(self: *Self, components: anytype) type {
                 if (@hasField(@TypeOf(comp), "args")) {
                     const ArgsType = @TypeOf(comp.args);
                     const FnInfo = @typeInfo(@TypeOf(comp.function));
-                    for (FnInfo.@"fn".params) |param| {
-                        if (param.type != ArgsType) {
+                    for (FnInfo.@"fn".param_types) |ParamType| {
+                        if (ParamType != ArgsType) {
                             @compileError("Function takes incorrect type");
                         }
                     }
@@ -1888,16 +1888,15 @@ fn generate(self: *Self, parent: *Node, field_name: []const u8, value: anytype) 
             const struct_node = try self.createNode(.Box);
             self.attachChild(current_parent.?, struct_node);
             current_parent = struct_node;
-            const fields = @typeInfo(VT).@"struct".fields;
-            inline for (fields) |field| {
-                const FT = field.type;
+            const info = @typeInfo(VT).@"struct";
+            inline for (info.field_names, info.field_types) |name, FT| {
                 var field_value: getUnderlyingType(FT) = undefined;
                 if (@typeInfo(FT) == .optional) {
-                    field_value = @field(value, field.name) orelse continue;
+                    field_value = @field(value, name) orelse continue;
                 } else {
-                    field_value = @field(value, field.name);
+                    field_value = @field(value, name);
                 }
-                try self.generate(current_parent.?, field.name, field_value);
+                try self.generate(current_parent.?, name, field_value);
             }
             current_parent = parent;
         },
@@ -2141,11 +2140,11 @@ pub fn traverseForm(self: *Self, node: ?*Node, style: Style, value: anytype) !vo
             .RunBlock => {
                 const src = n.data.run_block.src;
                 const ptr = @typeInfo(@TypeOf(value)).pointer.child;
-                const fncs = @typeInfo(ptr).@"struct".fields;
-                inline for (fncs) |func| {
-                    if (func.type == ?*ValidationResult) break;
-                    const anon_func = func.defaultValue() orelse continue;
-                    if (@hasField(func.type, "args")) {
+                const fncs = @typeInfo(ptr).@"struct";
+                inline for (fncs.field_types, fncs.field_attrs) |Func, attrs| {
+                    if (Func == ?*ValidationResult) break;
+                    const anon_func = (comptime attrs.defaultValue(Func)) orelse continue;
+                    if (@hasField(Func, "args")) {
                         if (std.mem.eql(u8, src, anon_func.tag)) {
                             @call(.auto, anon_func.function, .{anon_func.args});
                         }
@@ -2335,13 +2334,13 @@ pub fn traverseForm(self: *Self, node: ?*Node, style: Style, value: anytype) !vo
                             const components_info = @typeInfo(@TypeOf(components));
 
                             if (components_info == .@"struct") {
-                                inline for (components_info.@"struct".fields) |field| {
-                                    // 4. runtime string comparison is fine, but field.name is comptime
-                                    if (std.mem.eql(u8, field.name, n.data.textfield.title)) {
+                                inline for (components_info.@"struct".field_names) |name| {
+                                    // 4. runtime string comparison is fine, but name is comptime
+                                    if (std.mem.eql(u8, name, n.data.textfield.title)) {
 
                                         // 5. This is the likely 'TODO' panic:
                                         // Instead of defaultValue(), access the field from the static 'components' instance
-                                        const field_component = @field(components, field.name);
+                                        const field_component = @field(components, name);
 
                                         var err: ?ValidationError = null;
                                         if (n.data.textfield.err) |text_err| {
@@ -2451,13 +2450,13 @@ pub fn traverseForm(self: *Self, node: ?*Node, style: Style, value: anytype) !vo
                             const components_info = @typeInfo(@TypeOf(components));
 
                             if (components_info == .@"struct") {
-                                inline for (components_info.@"struct".fields) |field| {
-                                    // 4. runtime string comparison is fine, but field.name is comptime
-                                    if (std.mem.eql(u8, field.name, n.data.dropdown.title)) {
+                                inline for (components_info.@"struct".field_names) |name| {
+                                    // 4. runtime string comparison is fine, but name is comptime
+                                    if (std.mem.eql(u8, name, n.data.dropdown.title)) {
 
                                         // 5. This is the likely 'TODO' panic:
                                         // Instead of defaultValue(), access the field from the static 'components' instance
-                                        const field_component = @field(components, field.name);
+                                        const field_component = @field(components, name);
 
                                         var err: ?ValidationError = null;
                                         if (n.data.textfield.err) |text_err| {
@@ -2848,11 +2847,11 @@ pub fn traverse(self: *Self, node: ?*Node, style: Style, value: anytype) !void {
             .RunBlock => {
                 const src = n.data.run_block.src;
                 const ptr = @typeInfo(@TypeOf(value)).pointer.child;
-                const fncs = @typeInfo(ptr).@"struct".fields;
-                inline for (fncs) |func| {
-                    if (func.type == ?*ValidationResult) break;
-                    const anon_func = func.defaultValue() orelse continue;
-                    if (@hasField(func.type, "args")) {
+                const fncs = @typeInfo(ptr).@"struct";
+                inline for (fncs.field_types, fncs.field_attrs) |Func, attrs| {
+                    if (Func == ?*ValidationResult) break;
+                    const anon_func = (comptime attrs.defaultValue(Func)) orelse continue;
+                    if (@hasField(Func, "args")) {
                         if (std.mem.eql(u8, src, anon_func.tag)) {
                             @call(.auto, anon_func.function, .{anon_func.args});
                         }

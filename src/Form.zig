@@ -181,18 +181,16 @@ pub fn Form(comptime T: type) type {
 
             // Get form fields
             const FormType = @TypeOf(parsed_form);
-            const form_fields = @typeInfo(FormType).@"struct".fields;
+            const form_info = @typeInfo(FormType).@"struct";
 
             result.errors.clearRetainingCapacity();
 
             // Validate each field
-            inline for (form_fields) |field| {
-                if (@typeInfo(field.type) == .@"struct") {
-                    const inner_fields = @typeInfo(field.type).@"struct".fields;
-                    const section = @field(parsed_form, field.name);
+            inline for (form_info.field_names, form_info.field_types) |form_field, FT| {
+                if (@typeInfo(FT) == .@"struct") {
+                    const section = @field(parsed_form, form_field);
 
-                    inline for (inner_fields) |inner_field| {
-                        const field_name = inner_field.name;
+                    inline for (@typeInfo(FT).@"struct".field_names) |field_name| {
 
                         // Skip if no validation for this field
                         if (!@hasField(@TypeOf(validations), field_name)) continue;
@@ -235,7 +233,7 @@ pub fn Form(comptime T: type) type {
 
                     //////////////////////
 
-                    const field_name = field.name;
+                    const field_name = form_field;
 
                     // Skip if no validation for this field
                     if (!@hasField(@TypeOf(validations), field_name)) continue;
@@ -741,15 +739,14 @@ pub fn generateForm(self: *Self, parent: *Node, field_name: []const u8, comptime
                 }
                 self.attachChild(current_parent.?, struct_node);
                 current_parent = struct_node;
-                const fields = @typeInfo(VT).@"struct".fields;
-                inline for (fields) |field| {
-                    const FT = field.type;
+                const info = @typeInfo(VT).@"struct";
+                inline for (info.field_names, info.field_types, info.field_attrs) |name, FT, attrs| {
                     var field_value: getUnderlyingType(FT) = undefined;
-                    field_value = field.defaultValue() orelse {
-                        try self.generateForm(current_parent.?, field.name, field.type, {}, form_type, form_value);
+                    field_value = (comptime attrs.defaultValue(FT)) orelse {
+                        try self.generateForm(current_parent.?, name, FT, {}, form_type, form_value);
                         continue;
                     };
-                    try self.generateForm(current_parent.?, field.name, field.type, field_value, form_type, form_value);
+                    try self.generateForm(current_parent.?, name, FT, field_value, form_type, form_value);
                     field_index += 1;
                 }
                 current_parent = parent;
@@ -788,10 +785,10 @@ pub fn generateForm(self: *Self, parent: *Node, field_name: []const u8, comptime
                         // Here we switch on the validation value
                         var _type: FieldType = .string;
                         var placeholder: ?[]const u8 = null;
-                        const fields = @typeInfo(validations).@"struct".fields; // this is like username password ect
-                        inline for (fields) |field| blk: {
-                            if (std.mem.eql(u8, field_name, field.name)) { // this checks that we are looping through the right field ie username
-                                const field_validation = field.defaultValue() orelse continue; // This is the Validation struct
+                        const info = @typeInfo(validations).@"struct"; // this is like username password ect
+                        inline for (info.field_names, info.field_types, info.field_attrs) |name, FT, attrs| blk: {
+                            if (std.mem.eql(u8, field_name, name)) { // this checks that we are looping through the right field ie username
+                                const field_validation = (comptime attrs.defaultValue(FT)) orelse continue; // This is the Validation struct
                                 const field_validation_type = @field(field_validation, "field_type");
                                 _type = field_validation_type.?;
                                 placeholder = @field(field_validation, "placeholder");
@@ -835,11 +832,9 @@ pub fn generateForm(self: *Self, parent: *Node, field_name: []const u8, comptime
         },
         .@"enum" => {
             const node = try self.createNode(.Dropdown);
-            const enums = @typeInfo(VT).@"enum".fields;
-            const list = try Vapor.persist.alloc([]const u8, enums.len);
-            inline for (enums, 0..) |field, i| {
-                list[i] = field.name;
-            }
+            const names = @typeInfo(VT).@"enum".field_names;
+            const list = try Vapor.persist.alloc([]const u8, names.len);
+            for (names, list) |name, *tag| tag.* = name;
             node.data = .{
                 .dropdown = .{ .title = field_name, .tags = list },
             };
@@ -850,10 +845,10 @@ pub fn generateForm(self: *Self, parent: *Node, field_name: []const u8, comptime
 }
 
 fn enumNames(comptime E: type) []const []const u8 {
-    const fields = @typeInfo(E).@"enum".fields;
-    comptime var names: [fields.len][]const u8 = undefined;
-    inline for (fields, 0..) |field, i| {
-        names[i] = field.name;
+    const field_names = @typeInfo(E).@"enum".field_names;
+    comptime var names: [field_names.len][]const u8 = undefined;
+    inline for (field_names, 0..) |name, i| {
+        names[i] = name;
     }
     const final = names;
     return &final;

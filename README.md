@@ -39,7 +39,7 @@ fn render() void {
 }
 ```
 
-Zig 0.16.0 and vapor 3.x.
+Zig 0.17.0, and a vapor for it.
 
 ## Status
 
