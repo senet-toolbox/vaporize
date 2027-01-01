@@ -27,12 +27,14 @@ fn toggleIcon(snippet: *Snippet) void {
     Vapor.cycle();
 }
 
-pub fn code(snippet: *Snippet, text: []const u8) void {
+/// A command to copy. `color` is the page's text colour, so that the command
+/// can be read in a dark theme too.
+pub fn code(snippet: *Snippet, text: []const u8, color: Color) void {
     Button(copy, .{ snippet, text })
         .style(&.{
             .visual = .{
-                .border = .thin(.transparentize(.black, 0.2)),
-                .text_color = .black,
+                .border = .thin(.transparentize(color, 0.2)),
+                .text_color = color,
                 .cursor = .pointer,
                 .background = .palette(.background),
                 .shadow = .card(.transparentize(.palette(.tint), 0.2)),

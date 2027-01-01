@@ -645,8 +645,8 @@ pub const Parser = struct {
         const code_end = self.pos;
         const raw_content = self.source[code_start..code_end];
 
-        // Process escape sequences
-        const code_content = try self.processEscapes(raw_content);
+        // Code is shown as written: a `\` in it is a `\`.
+        const code_content = raw_content;
 
         // Consume closing fence
         if (self.matchCodeFence()) {
@@ -773,7 +773,7 @@ pub const Parser = struct {
         }
 
         // Process escape sequences
-        const content = try self.processEscapes(raw_content);
+        const content = try self.processEscapes(raw_content, .text);
 
         // Create the Paragraph node
         const node = try self.createNode(.Paragraph);
@@ -784,33 +784,32 @@ pub const Parser = struct {
         return node;
     }
 
-    /// Processes backslash escape sequences in content.
-    /// For example, \| becomes |, \\ becomes \
-    fn processEscapes(self: *Parser, input: []const u8) ![]const u8 {
-        // Quick check: if no backslashes, return as-is
-        if (std.mem.indexOfScalar(u8, input, '\\') == null) {
-            return input;
-        }
+    /// Takes the `\` off escaped characters: \| becomes |, \\ becomes \.
+    ///
+    /// Not in `code`, which is shown as written. In a table a | ends the cell
+    /// even there, so \| is the one escape that `code` has in a cell.
+    fn processEscapes(self: *Parser, input: []const u8, where: enum { text, cell }) ![]const u8 {
+        if (std.mem.indexOfScalar(u8, input, '\\') == null) return input;
 
         var buffer = std.array_list.Managed(u8).init(self.arena);
-
+        var code_end: usize = 0;
         var i: usize = 0;
-        while (i < input.len) {
-            const char = input[i];
-
-            if (char == '\\' and i + 1 < input.len) {
-                // Skip the backslash and add the next character directly
-                i += 1;
-                try buffer.append(input[i]);
-            } else {
-                try buffer.append(char);
+        while (i < input.len) : (i += 1) {
+            // `parseInlines` takes everything up to the next ` as code.
+            if (input[i] == '`' and i >= code_end) {
+                if (std.mem.indexOfScalarPos(u8, input, i + 1, '`')) |end| code_end = end + 1;
             }
-
-            i += 1;
+            const in_code = i < code_end;
+            if (input[i] == '\\' and i + 1 < input.len and
+                (!in_code or (where == .cell and input[i + 1] == '|')))
+            {
+                i += 1;
+            }
+            try buffer.append(input[i]);
         }
-
         return buffer.items;
     }
+
     /// Helper to get indentation and list marker info for the current line.
     fn getLineInfo(self: *const Parser) LineInfo {
         var indent: usize = 0;
@@ -1244,9 +1243,8 @@ pub const Parser = struct {
                             last_child = text_node;
                         }
 
-                        // 2. Process escape sequences in code content
-                        const raw_code_content = content[inner_start..inner_end];
-                        const code_content = try self.processEscapes(raw_code_content);
+                        // 2. Code is shown as written
+                        const code_content = content[inner_start..inner_end];
 
                         // 3. Create Code node
                         const code_node = try self.createNode(.Code);
@@ -1568,7 +1566,7 @@ pub const Parser = struct {
             const raw_cell_content = std.mem.trim(u8, line[cell_start..i], " \t");
 
             // Process escape sequences in cell content
-            const cell_content = try self.processEscapes(raw_cell_content);
+            const cell_content = try self.processEscapes(raw_cell_content, .cell);
 
             // Skip the pipe
             if (i < line.len and line[i] == '|') {
@@ -2069,7 +2067,7 @@ pub fn traverseForm(self: *Self, node: ?*Node, style: Style, value: anytype) !vo
                     .margin = .vertical(4),
                     .layout = .center,
                 }).children({
-                    snippet.code(content);
+                    snippet.code(content, self.style_config.text_style.visual.?.text_color.?);
                 });
             },
             .Paragraph => {
@@ -2731,7 +2729,7 @@ pub fn traverse(self: *Self, node: ?*Node, style: Style, value: anytype) !void {
                     .margin = .vertical(4),
                     .layout = .center,
                 }).children({
-                    snippet.code(content);
+                    snippet.code(content, self.style_config.text_style.visual.?.text_color.?);
                 });
             },
             .Paragraph => {
@@ -2935,10 +2933,19 @@ pub fn traverse(self: *Self, node: ?*Node, style: Style, value: anytype) !void {
                 };
 
                 const first_column_width: Vapor.Types.Sizing = if (column_count > 3 and cell_data.first_column) .percent(20) else .grow;
-                current_closer = Box().style(&.{
+                // Text with `code` or a link in it is one line of text. As
+                // flex items its pieces would lose the spaces between them.
+                const is_mixed = n.child != null and n.child.?.next != null;
+                var cell = Box();
+                if (is_mixed) cell = cell.inlineStyle("text-align: {s};", .{switch (cell_data.alignment) {
+                    .left, .default => "left",
+                    .center => "center",
+                    .right => "right",
+                }});
+                current_closer = cell.style(&.{
                     .size = .hw(.fit, first_column_width),
                     .padding = .xy(12, 8),
-                    .layout = alignment,
+                    .layout = if (is_mixed) .in_line else alignment,
                     .visual = .{
                         .font_weight = if (cell_data.is_header) 600 else 400,
                         .text_color = if (cell_data.is_header) self.style_config.table_header_style.visual.?.text_color else self.style_config.table_row_style.visual.?.text_color,
@@ -3088,4 +3095,53 @@ pub fn main() !void {
     try stdout.print("--- AST Traversal ---\n", .{});
     try traversePrint(root_node, stdout, 0);
     stdout.flush() catch {};
+}
+
+const testing = std.testing;
+
+/// The text of the first node with `tag`, in a document of `source`.
+fn expectFirst(tag: NodeType, expected: []const u8, source: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var parser: Parser = .init(arena.allocator(), source);
+    const node = find(try parser.parse(), tag) orelse return error.NoSuchNode;
+    try testing.expectEqualStrings(expected, switch (tag) {
+        .Code => node.data.code.content,
+        .Text => node.data.text.content,
+        else => unreachable,
+    });
+}
+
+fn find(first: ?*Node, tag: NodeType) ?*Node {
+    var node = first;
+    while (node) |n| : (node = n.next) {
+        if (n.tag == tag) return n;
+        if (find(n.child, tag)) |found| return found;
+    }
+    return null;
+}
+
+test "code is shown as written" {
+    try expectFirst(.Code, "\\n", "a `\\n` b");
+    try expectFirst(.Code, "\\n", "# a `\\n` b");
+    try expectFirst(.Code, "\\n", "- a `\\n` b");
+    try expectFirst(.Code, "\\n", "| a |\n| --- |\n| b `\\n` |");
+    try expectFirst(.Code, "a\\|b", "`a\\|b`");
+}
+
+test "a backslash escapes in text" {
+    try expectFirst(.Text, "a | b \\ c", "a \\| b \\\\ c");
+    try expectFirst(.Text, "it's ` and \\", "it's \\` and \\\\");
+}
+
+test "a | in a table cell is escaped, in code too" {
+    try expectFirst(.Code, "a|b\\n", "| a |\n| --- |\n| `a\\|b\\n` |");
+}
+
+test "fenced code is shown as written" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var parser: Parser = .init(arena.allocator(), "```zig\nprint(\"\\n\");\n```\n");
+    const block = find(try parser.parse(), .CodeBlock).?;
+    try testing.expectEqualStrings("print(\"\\n\");", std.mem.trim(u8, block.data.code_block.content, "\n"));
 }
